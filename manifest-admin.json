@@ -1,15 +1,31 @@
 {
-  "name": "eFootball Admin",
-  "short_name": "eFB Admin",
+  "name": "Admin eFootball",
+  "short_name": "Admin eFootball",
   "description": "Manage teams, brackets, approvals and settings.",
   "start_url": "index.html",
   "scope": ".",
   "display": "standalone",
-  "background_color": "#e6e9ef",
-  "theme_color": "#e6e9ef",
+  "background_color": "#cddbff",
+  "theme_color": "#cddbff",
   "orientation": "portrait",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }
