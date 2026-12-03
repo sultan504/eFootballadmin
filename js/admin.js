@@ -17,7 +17,12 @@ let adminMatches = [];
 let adminGroups = [];
 let adminStandings = [];
 let adminSubs = [];       // each player's own score claim
-let auditRows = [];
+let actionRows = [];
+let actionsError = '';     // admin_actions (who did what)
+let adminName = '';      // the signed-in admin's own name, shown in the top bar
+let isOwner = false;     // owner can undo; partners cannot
+let activityAdmin = 'all';
+let matchesTab = null;   // selected matchday / round tab on Fixtures
 let settings = null;
 
 let teamsSearchQuery = '';
@@ -27,7 +32,7 @@ let matchesSearchQuery = '';
 let dashboardUser = null;  // guards against re-initialising on token refresh
 let realtimeChannel = null;
 
-const ADMIN_SECTIONS = ['adminTeams', 'adminGroups', 'adminBracket', 'adminApprovals', 'adminMatches', 'adminSettings'];
+const ADMIN_SECTIONS = ['adminTeams', 'adminGroups', 'adminBracket', 'adminApprovals', 'adminMatches', 'adminActivity', 'adminSettings'];
 const $ = (id) => document.getElementById(id);
 
 // Text shown on a match badge. NOTE: a played match says "Full-Time";
@@ -67,6 +72,20 @@ document.addEventListener('DOMContentLoaded', () => {
   $('approvalsList').addEventListener('input', onResultInput);
   $('resultModalBody').addEventListener('click', onResultClick);
   $('resultModalBody').addEventListener('input', onResultInput);
+  $('activityList').addEventListener('click', onActivityClick);
+  $('healthBtn').addEventListener('click', runHealthCheck);
+  $('activityChips').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act-admin]');
+    if (!b) return;
+    activityAdmin = b.dataset.actAdmin;
+    renderActivity();
+  });
+  $('matchdayTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-md-tab]');
+    if (!b) return;
+    matchesTab = b.dataset.mdTab;
+    renderMatchesAdmin(true);
+  });
 
   if (PUBLIC_SITE_URL) {
     const a = $('viewSiteLink');
@@ -93,6 +112,13 @@ async function handleSession(session) {
     return;
   }
   dashboardUser = session.user.id;
+  // owner or partner? (is_owner() exists once SQL file 01 has been run; until then everyone is a partner)
+  const { data: owner } = await sb.rpc('is_owner');
+  isOwner = owner === true;
+  // this admin's own display name (set in the admin_roles table); fall back to the email's first part
+  const { data: me } = await sb.from('admin_roles').select('display_name').eq('user_id', session.user.id).maybeSingle();
+  const emailName = (session.user.email || '').split('@')[0];
+  adminName = (me && me.display_name) || emailName || 'Admin';
   showDashboard();
 }
 
@@ -110,6 +136,17 @@ function showLogin(errorText) {
 function showDashboard() {
   $('loginWrap').hidden = true;
   $('adminShell').hidden = false;
+  const rb = $('roleBadge');
+  rb.hidden = false;
+  rb.textContent = adminName;                 // each admin sees their own name, not "Partner"
+  rb.title = isOwner ? 'Owner' : 'Admin';
+  rb.className = 'badge ' + (isOwner ? 'badge-champion' : 'badge-approved');
+  $('dangerZone').hidden = !isOwner;           // only the owner may wipe the tournament
+  $('navActivity').hidden = !isOwner;          // only the owner sees the activity log
+  $('adminActivity').hidden = !isOwner;
+  $('activityIntro').textContent = isOwner
+    ? 'Everything the admins do is recorded here with their name. As owner you can undo most actions with one tap.'
+    : 'Everything the admins do is recorded here with their name. Only the owner can undo an action.';
   const target = location.hash.slice(1);
   activateSection(ADMIN_SECTIONS.includes(target) ? target : 'adminTeams');
   loadAllAdmin();
@@ -172,7 +209,7 @@ function initModals() {
 
 // ---------------------------------------------------------------- loading
 async function loadAllAdmin() {
-  await Promise.all([loadTeamsAdmin(), loadMatchesAdmin(), loadSettingsAdmin(), loadGroupsAdmin(), loadSubmissions(), loadAudit()]);
+  await Promise.all([loadTeamsAdmin(), loadMatchesAdmin(), loadSettingsAdmin(), loadGroupsAdmin(), loadSubmissions(), loadActions()]);
   renderEverything();
 }
 
@@ -183,7 +220,7 @@ function renderEverything() {
   renderBracketBuilder();
   renderApprovals();
   renderMatchesAdmin();
-  renderAudit();
+  renderActivity();
 }
 
 function subscribeAdminRealtime() {
@@ -200,6 +237,8 @@ function subscribeAdminRealtime() {
       refresh(loadGroupsAdmin, renderGroupsAdmin, renderBracketBuilder))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_settings' },
       refresh(loadSettingsAdmin, renderGroupsAdmin, renderBracketBuilder, renderMatchesAdmin))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'admin_actions' },
+      refresh(loadActions, renderActivity))
     .subscribe();
 }
 
@@ -237,9 +276,19 @@ async function loadSubmissions() {
   if (!error) adminSubs = data || [];
 }
 
-async function loadAudit() {
-  const { data, error } = await sb.from('audit_log').select('*').order('at', { ascending: false }).limit(40);
-  if (!error) auditRows = data || [];
+async function loadActions() {
+  if (!isOwner) { actionRows = []; actionsError = ''; return; }
+  const { data, error } = await sb.from('admin_actions')
+    .select('id, at, admin_id, admin_name, action, entity, entity_id, label, changes, undoable, undone_at, undone_by_name, ref_id')
+    .order('at', { ascending: false }).limit(300);
+  actionsError = error ? (error.message || 'unknown error') : '';
+  if (!error) actionRows = data || [];
+}
+
+// small helper: record button-only actions (new code, start stage…) in the activity log.
+// Failures are ignored on purpose — logging must never block the real action.
+function logEvent(action, label) {
+  sb.rpc('log_admin_event', { p_action: action, p_label: label || null }).then(() => {}, () => {});
 }
 
 async function loadSettingsAdmin() {
@@ -356,6 +405,7 @@ async function issueNewCode(id) {
   if (!confirm(`Issue a NEW code for "${t.team_name}"? Their old code stops working immediately.`)) return;
   const { data, error } = await sb.rpc('admin_reset_team_code', { p_team_id: id });
   if (error || !data || !data.ok) { alert((error && error.message) || 'Could not issue a new code.'); return; }
+  logEvent('new_code', t.team_name);
   $('codeModalTeam').textContent = t.team_name;
   $('codeModalValue').textContent = data.code;
   $('codeModal').classList.add('show');
@@ -508,6 +558,7 @@ async function runStage(rpcName, btnId, msgId, idleHtml, busyText, okText) {
   btn.innerHTML = idleHtml;
   if (error) { flash(msg, false, error.message); btn.disabled = false; return; }
   flash(msg, true, okText);
+  if (['start_group_stage', 'finalize_group_stage', 'finalize_bracket'].includes(rpcName)) logEvent(rpcName);
   loadAllAdmin();
 }
 
@@ -785,55 +836,155 @@ function renderApprovals() {
   }).join('');
 }
 
-// ---------------------------------------------------------------- fixtures list
-function renderMatchesAdmin() {
-  const wrap = $('matchesAdminList');
-  if (wrap.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
-  if (!adminMatches.length) { wrap.innerHTML = '<div class="empty-state">No fixtures yet — build Round 1 or start the group stage first.</div>'; return; }
-  let matches = adminMatches;
-  if (matchesSearchQuery) matches = matches.filter((m) => matchesQuery(m, matchesSearchQuery));
-  if (!matches.length) { wrap.innerHTML = `<div class="empty-state">No fixtures match "${escapeHtml(matchesSearchQuery)}".</div>`; return; }
+// ---------------------------------------------------------------- fixtures list (one tab per matchday / round)
+const matchGroupId = (m) => m.group_id || ((adminTeams.find((t) => t.id === m.team1_id) || {}).group_id) || null;
+const groupNameById = (id) => (adminGroups.find((g) => g.id === id) || {}).name || 'Group';
 
-  const rounds = {};
-  matches.forEach((m) => { (rounds[isGroupMatch(m) ? 'group' : 'k' + m.round] = rounds[isGroupMatch(m) ? 'group' : 'k' + m.round] || []).push(m); });
-  const keys = Object.keys(rounds).sort((a, b) => {
-    if (a === 'group') return -1;
-    if (b === 'group') return 1;
-    return parseInt(a.slice(1), 10) - parseInt(b.slice(1), 10);
+// Works out which matchday every group-stage fixture belongs to.
+//  1) the fixture's own name says so ("Matchday 2"), else
+//  2) the round column differs between fixtures, else
+//  3) derive it: in each group, a team plays once per matchday, so fixtures are
+//     dealt into the earliest matchday where neither team is already playing.
+function groupMatchdays() {
+  const gm = adminMatches.filter((m) => isGroupMatch(m) && !m.is_bye);
+  const map = new Map();
+  const nameRx = /match\s*day\s*(\d+)/i;
+  if (gm.length && gm.every((m) => nameRx.test(m.round_name || ''))) {
+    gm.forEach((m) => map.set(m.id, parseInt(nameRx.exec(m.round_name)[1], 10)));
+    return map;
+  }
+  if (new Set(gm.map((m) => m.round)).size > 1) {
+    gm.forEach((m) => map.set(m.id, m.round));
+    return map;
+  }
+  const byGroup = {};
+  gm.forEach((m) => { const g = matchGroupId(m) || 'none'; (byGroup[g] = byGroup[g] || []).push(m); });
+  Object.values(byGroup).forEach((list) => {
+    list.sort((a, b) => a.match_index - b.match_index);
+    const days = [];
+    list.forEach((m) => {
+      let d = days.findIndex((set) => !set.has(m.team1_id) && !set.has(m.team2_id));
+      if (d === -1) { days.push(new Set()); d = days.length - 1; }
+      days[d].add(m.team1_id); days[d].add(m.team2_id);
+      map.set(m.id, d + 1);
+    });
   });
+  return map;
+}
 
-  wrap.innerHTML = keys.map((key) => `
-    <h3 style="margin-top:28px;">${escapeHtml(roundLabel(rounds[key][0]))}</h3>
-    ${rounds[key].sort((a, b) => a.match_index - b.match_index).map((m) => {
-      const st = STATUS_LABEL_ADMIN[m.status] || {};
-      const ready = !m.is_bye && m.team1_id && m.team2_id;
-      const done = m.status === 'approved';
-      return `<div class="glass list-item">
-        <div>
-          <div style="font-weight:600;">${teamTag(m.team1)} ${m.is_bye ? '<span class="hint">(bye)</span>' : 'vs ' + teamTag(m.team2)}</div>
-          <div class="pill-row" style="margin-top:6px;">
-            <span class="badge ${st.cls || ''}">${st.text || escapeHtml(m.status)}</span>
-            ${m.scheduled_time ? `<span class="hint mono">${escapeHtml(fmtDateTime(m.scheduled_time))}</span>` : ''}
-            ${done && ready ? `<span class="hint mono">${m.team1_score} – ${m.team2_score}${m.team1_penalties != null ? ` (pens ${m.team1_penalties}–${m.team2_penalties})` : ''}</span>` : ''}
-            ${done && m.approved_at ? `<span class="hint">Approved ${escapeHtml(fmtDateTime(m.approved_at))}</span>` : ''}
-          </div>
-        </div>
-        <div class="pill-row">
-          ${m.is_bye && !done ? `<button type="button" class="btn btn-sm btn-primary" data-confirm-bye="${m.id}">Confirm bye</button>` : ''}
-          ${ready && !done ? `
-            <input type="datetime-local" data-sched-input="${m.id}" value="${toLocalInput(m.scheduled_time)}" style="width:auto;" aria-label="Kick-off time">
-            <button type="button" class="btn btn-sm" data-schedule="${m.id}">${m.scheduled_time ? 'Change time' : 'Set time'}</button>
-            <button type="button" class="btn btn-sm" data-enter="${m.id}">Enter result</button>` : ''}
-          ${ready && done ? `<button type="button" class="btn btn-sm" data-edit="${m.id}">Edit result</button>` : ''}
-        </div>
-      </div>`;
-    }).join('')}`).join('');
+function fixtureTabs() {
+  const md = groupMatchdays();
+  const tabs = new Map();
+  adminMatches.forEach((m) => {
+    let key, label, order, isGroup = false;
+    if (isGroupMatch(m)) { const d = md.get(m.id) || 1; key = 'md' + d; label = 'Matchday ' + d; order = d; isGroup = true; }
+    else { key = 'k' + m.round; label = m.round_name || ('Round ' + m.round); order = 1000 + m.round; }
+    if (!tabs.has(key)) tabs.set(key, { key, label, order, isGroup, matches: [] });
+    tabs.get(key).matches.push(m);
+  });
+  const list = [...tabs.values()].sort((a, b) => a.order - b.order);
+  list.forEach((t) => {
+    const real = t.matches.filter((m) => !m.is_bye);
+    t.total = real.length;
+    t.played = real.filter((m) => m.status === 'approved').length;
+    t.needTime = real.filter((m) => m.team1_id && m.team2_id && !m.scheduled_time && m.status !== 'approved').length;
+    t.open = t.matches.some((m) => m.status !== 'approved');
+  });
+  return list;
+}
 
+function fixtureItemHtml(m) {
+  const st = STATUS_LABEL_ADMIN[m.status] || {};
+  const ready = !m.is_bye && m.team1_id && m.team2_id;
+  const done = m.status === 'approved';
+  return `<div class="glass list-item">
+    <div>
+      <div style="font-weight:600;">${teamTag(m.team1)} ${m.is_bye ? '<span class="hint">(bye)</span>' : 'vs ' + teamTag(m.team2)}</div>
+      <div class="pill-row" style="margin-top:6px;">
+        <span class="badge ${st.cls || ''}">${st.text || escapeHtml(m.status)}</span>
+        ${m.scheduled_time ? `<span class="hint mono">${escapeHtml(fmtDateTime(m.scheduled_time))}</span>` : ''}
+        ${done && ready ? `<span class="hint mono">${m.team1_score} – ${m.team2_score}${m.team1_penalties != null ? ` (pens ${m.team1_penalties}–${m.team2_penalties})` : ''}</span>` : ''}
+        ${done && m.approved_at ? `<span class="hint">Approved ${escapeHtml(fmtDateTime(m.approved_at))}</span>` : ''}
+      </div>
+    </div>
+    <div class="pill-row">
+      ${m.is_bye && !done ? `<button type="button" class="btn btn-sm btn-primary" data-confirm-bye="${m.id}">Confirm bye</button>` : ''}
+      ${ready && !done ? `
+        <input type="datetime-local" data-sched-input="${m.id}" value="${toLocalInput(m.scheduled_time)}" style="width:auto;" aria-label="Kick-off time">
+        <button type="button" class="btn btn-sm" data-schedule="${m.id}">${m.scheduled_time ? 'Change time' : 'Set time'}</button>
+        <button type="button" class="btn btn-sm" data-enter="${m.id}">Enter result</button>` : ''}
+      ${ready && done ? `<button type="button" class="btn btn-sm" data-edit="${m.id}">Edit result</button>` : ''}
+    </div>
+  </div>`;
+}
+
+// the matches of one tab; group matchdays are sub-divided by group
+function tabBlockHtml(tab, matches) {
+  const sorted = matches.slice().sort((a, b) => a.match_index - b.match_index);
+  if (!tab.isGroup) return sorted.map(fixtureItemHtml).join('');
+  const byGroup = {};
+  sorted.forEach((m) => { const g = matchGroupId(m) || 'none'; (byGroup[g] = byGroup[g] || []).push(m); });
+  return Object.keys(byGroup)
+    .sort((a, b) => groupNameById(a).localeCompare(groupNameById(b), undefined, { numeric: true }))
+    .map((g) => `<div class="md-group-title">${escapeHtml(g === 'none' ? 'No group' : groupNameById(g))}</div>${byGroup[g].map(fixtureItemHtml).join('')}`)
+    .join('');
+}
+
+function wireFixtureButtons(wrap) {
   const on = (sel, fn) => wrap.querySelectorAll(sel).forEach((b) => b.addEventListener('click', () => fn(b)));
   on('[data-schedule]', (b) => setSchedule(b.dataset.schedule));
   on('[data-confirm-bye]', (b) => confirmBye(b.dataset.confirmBye));
   on('[data-enter]', (b) => openResultModal(b.dataset.enter, 'approve'));
   on('[data-edit]', (b) => openResultModal(b.dataset.edit, 'edit'));
+}
+
+function renderMatchesAdmin() {
+  const wrap = $('matchesAdminList');
+  const tabsEl = $('matchdayTabs');
+  if (wrap.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  if (!adminMatches.length) {
+    tabsEl.innerHTML = '';
+    wrap.innerHTML = '<div class="empty-state">No fixtures yet — build Round 1 or start the group stage first.</div>';
+    return;
+  }
+  const tabs = fixtureTabs();
+
+  // searching looks across EVERY matchday, grouped under each matchday's heading
+  if (matchesSearchQuery) {
+    tabsEl.hidden = true;
+    const blocks = tabs.map((t) => ({ t, ms: t.matches.filter((m) => matchesQuery(m, matchesSearchQuery)) })).filter((x) => x.ms.length);
+    wrap.innerHTML = blocks.length
+      ? blocks.map(({ t, ms }) => `<h3 class="md-title">${escapeHtml(t.label)}</h3>${tabBlockHtml(t, ms)}`).join('')
+      : `<div class="empty-state">No fixtures match "${escapeHtml(matchesSearchQuery)}".</div>`;
+    wireFixtureButtons(wrap);
+    return;
+  }
+  tabsEl.hidden = false;
+
+  if (!tabs.some((t) => t.key === matchesTab)) {
+    matchesTab = (tabs.find((t) => t.open) || tabs[tabs.length - 1]).key;   // first unfinished matchday
+  }
+  const tab = tabs.find((t) => t.key === matchesTab);
+
+  tabsEl.innerHTML = tabs.map((t) => `
+    <button type="button" role="tab" aria-selected="${t.key === matchesTab}" class="md-tab ${t.key === matchesTab ? 'active' : ''}" data-md-tab="${t.key}">
+      <span class="md-tab-name">${escapeHtml(t.label)}</span>
+      <span class="md-tab-sub">${t.played}/${t.total} played${t.needTime ? ` · <b>${t.needTime} need time</b>` : ''}</span>
+    </button>`).join('');
+
+  const scheduled = tab.matches.filter((m) => !m.is_bye && m.scheduled_time).length;
+  wrap.innerHTML = `
+    <div class="md-summary">
+      <h3 class="md-title" style="margin:0;">${escapeHtml(tab.label)}</h3>
+      <div class="pill-row">
+        <span class="badge badge-pending">${tab.total} matches</span>
+        <span class="badge badge-live">${scheduled} scheduled</span>
+        <span class="badge badge-approved">${tab.played} played</span>
+        ${tab.needTime ? `<span class="badge badge-disputed">${tab.needTime} need a time</span>` : ''}
+      </div>
+    </div>
+    ${tabBlockHtml(tab, tab.matches)}`;
+  wireFixtureButtons(wrap);
 }
 
 async function setSchedule(id) {
@@ -873,32 +1024,137 @@ async function saveSettings(e) {
   flash(msg, true, 'Saved.');
 }
 
-// ---------------------------------------------------------------- audit trail
-const AUDIT_TEXT = {
-  approve: 'Approved a result', edit_result: 'Corrected an approved result',
-  reset_team_code: 'Issued a new team code', start_group_stage: 'Started the group stage',
-  finalize_group_stage: 'Finalized the group stage', finalize_bracket: 'Locked the bracket',
-  reset_tournament: 'Reset the tournament'
-};
+// ---------------------------------------------------------------- admin activity (who did what) + undo
+const whoName = (a) => (a.admin_id && a.admin_id === dashboardUser ? 'You' : (a.admin_name || 'Unknown admin'));
 
-function renderAudit() {
-  const box = $('auditList');
-  if (!auditRows.length) { box.innerHTML = '<div class="hint" style="margin:0;">Nothing yet.</div>'; return; }
-  box.innerHTML = auditRows.map((r) => {
-    const m = r.match_id && adminMatches.find((x) => x.id === r.match_id);
-    const who = m ? ` — ${teamName(m.team1)} vs ${teamName(m.team2)}` : '';
-    let score = '';
-    const d = r.details || {};
-    if (r.action === 'approve' && d.score) score = ` (${d.score[0]}–${d.score[1]})`;
-    if (r.action === 'edit_result' && d.old && d.new) score = ` (${d.old.score[0]}–${d.old.score[1]} → ${d.new.score[0]}–${d.new.score[1]})`;
-    return `<div class="audit-row"><span>${escapeHtml(AUDIT_TEXT[r.action] || r.action)}${who}${score}</span><span class="hint mono">${escapeHtml(fmtDateTime(r.at))}</span></div>`;
-  }).join('');
+function describeAction(a) {
+  const ch = a.changes || {};
+  const L = `<strong>${escapeHtml(a.label || 'a record')}</strong>`;
+  const to = (k) => (ch[k] ? ch[k].to : null);
+  const from = (k) => (ch[k] ? ch[k].from : null);
+  const when = (iso) => escapeHtml(fmtDateTime(iso));
+  switch (a.action) {
+    case 'schedule':        return `Scheduled ${L} for ${when(to('scheduled_time'))}`;
+    case 'reschedule':      return `Moved ${L} from ${when(from('scheduled_time'))} to ${when(to('scheduled_time'))}`;
+    case 'approve_result': {
+      const s1 = to('team1_score'), s2 = to('team2_score');
+      return s1 != null && s2 != null ? `Approved the result of ${L} — ${s1}–${s2}` : `Confirmed ${L}`;
+    }
+    case 'edit_result': {
+      const o1 = from('team1_score'), o2 = from('team2_score'), n1 = to('team1_score'), n2 = to('team2_score');
+      return o1 != null && n1 != null ? `Corrected ${L}: ${o1}–${o2} → ${n1}–${n2}` : `Corrected the result of ${L}`;
+    }
+    case 'dispute':         return `Marked ${L} as disputed`;
+    case 'add_fixture':     return `Added fixture ${L}`;
+    case 'remove_fixture':  return `Removed fixture ${L}`;
+    case 'withdraw_team':   return `Withdrew team ${L}`;
+    case 'reactivate_team': return `Reactivated team ${L}`;
+    case 'delete_team':     return `Deleted team ${L}`;
+    case 'unlock_team':     return `Unlocked team ${L}`;
+    case 'assign_group': {
+      const f = from('group_id'), t = to('group_id');
+      return `Moved ${L} ${f ? 'out of ' + escapeHtml(groupNameById(f)) + ' ' : ''}${t ? 'into ' + escapeHtml(groupNameById(t)) : '(no group)'}`;
+    }
+    case 'add_group':       return `Added group ${L}`;
+    case 'delete_group':    return `Deleted group ${L}`;
+    case 'change_settings': {
+      const bits = [];
+      if (ch.tournament_name) bits.push(`name → “${escapeHtml(ch.tournament_name.to)}”`);
+      if (ch.qualifiers_per_group) bits.push(`qualifiers per group → ${escapeHtml(ch.qualifiers_per_group.to)}`);
+      if (ch.submission_open_minutes) bits.push(`score-entry window → ${escapeHtml(ch.submission_open_minutes.to)} min`);
+      return `Changed settings: ${bits.join(', ') || 'updated'}`;
+    }
+    case 'new_code':             return `Issued a new code for ${L}`;
+    case 'start_group_stage':    return 'Started the group stage';
+    case 'finalize_group_stage': return 'Finalized the group stage';
+    case 'finalize_bracket':     return 'Locked the bracket';
+    case 'reset_tournament':     return 'Reset the whole tournament';
+    case 'undo': {
+      const o = actionRows.find((x) => x.id === a.ref_id);
+      return `Undid: ${o ? describeAction(o) : L}`;
+    }
+    default: return `${escapeHtml(a.action)} ${L}`;
+  }
+}
+
+function renderActivity() {
+  const list = $('activityList');
+  const chips = $('activityChips');
+  if (actionsError) {
+    chips.innerHTML = '';
+    list.innerHTML = `<div class="msg show msg-err" style="margin:0;">The activity log could not be loaded: ${escapeHtml(actionsError)}<br>Run SQL file <b>04_FIX_activity_permissions.sql</b> in Supabase, then refresh this page.</div>`;
+    return;
+  }
+  if (!actionRows.length) {
+    chips.innerHTML = '';
+    list.innerHTML = '<div class="hint" style="margin:0;">Nothing recorded yet. If you just set this up, run SQL file 01 in Supabase — actions are recorded from that moment on.</div>';
+    return;
+  }
+  const people = new Map();
+  actionRows.forEach((a) => {
+    const k = a.admin_id || 'unknown';
+    if (!people.has(k)) people.set(k, { id: k, name: whoName(a), n: 0 });
+    people.get(k).n++;
+  });
+  if (activityAdmin !== 'all' && !people.has(activityAdmin)) activityAdmin = 'all';
+  chips.innerHTML = `<button type="button" class="btn btn-sm ${activityAdmin === 'all' ? 'btn-primary' : ''}" data-act-admin="all">Everyone · ${actionRows.length}</button>`
+    + [...people.values()].map((p) => `<button type="button" class="btn btn-sm ${activityAdmin === p.id ? 'btn-primary' : ''}" data-act-admin="${escapeHtml(p.id)}">${escapeHtml(p.name)} · ${p.n}</button>`).join('');
+
+  const rows = actionRows.filter((a) => activityAdmin === 'all' || (a.admin_id || 'unknown') === activityAdmin);
+  list.innerHTML = rows.map((a) => {
+    const canUndo = isOwner && a.undoable && !a.undone_at && a.action !== 'undo';
+    return `<div class="activity-row ${a.undone_at ? 'is-undone' : ''} ${a.action === 'undo' ? 'is-undo' : ''}">
+      <div class="act-main">
+        <div class="act-text">${describeAction(a)}</div>
+        <div class="hint act-meta"><b>${escapeHtml(whoName(a))}</b> · ${escapeHtml(fmtDateTime(a.at))}${a.undone_at ? ` · <span class="act-undone">undone by ${escapeHtml(a.undone_by_name || 'owner')}</span>` : ''}</div>
+      </div>
+      ${canUndo ? `<button type="button" class="btn btn-sm" data-undo="${a.id}">Undo</button>` : ''}
+    </div>`;
+  }).join('') || '<div class="hint" style="margin:0;">Nothing recorded for this admin yet.</div>';
+}
+
+// plain-language check of the whole setup, with a tick or cross for each part
+async function runHealthCheck() {
+  const out = $('healthOut');
+  out.hidden = false;
+  out.innerHTML = '<span class="loader"></span> Checking…';
+  const { data, error } = await sb.rpc('audit_health');
+  if (error || !data || !data.ok) {
+    out.innerHTML = `<div class="msg show msg-err" style="margin:0;">Setup check failed: ${escapeHtml((error && error.message) || (data && data.error) || 'unknown')}<br>Run SQL file <b>04_FIX_activity_permissions.sql</b> in Supabase.</div>`;
+    return;
+  }
+  const need = ['audit_matches', 'audit_teams', 'audit_groups', 'audit_settings', 'audit_team_private'];
+  const missing = need.filter((t) => !(data.triggers || []).includes(t));
+  const row = (ok, text) => `<div style="padding:5px 0;">${ok ? '✅' : '❌'} ${text}</div>`;
+  out.innerHTML = row(true, 'Signed in as an admin')
+    + row(data.is_owner, data.is_owner ? 'This account is the <b>owner</b> (can undo)' : 'This account is a <b>partner</b> — not the owner. If this is you, run the owner insert (step 2).')
+    + row(data.can_read, 'Admins are allowed to read the activity log')
+    + row(!missing.length, missing.length ? 'Recording is missing for: ' + escapeHtml(missing.join(', ')) : 'Recording is switched on for matches, teams, groups and settings')
+    + row(!actionsError, actionsError ? 'Activity could not load: ' + escapeHtml(actionsError) : `Entries recorded so far: <b>${data.entries}</b>`)
+    + row((data.roles || []).length > 0, 'Roles saved: ' + escapeHtml((data.roles || []).join(', ') || 'none'));
+}
+
+async function onActivityClick(e) {
+  const b = e.target.closest('[data-undo]');
+  if (!b) return;
+  const a = actionRows.find((x) => x.id === b.dataset.undo);
+  if (!a) return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = describeAction(a);
+  if (!confirm(`Undo this action by ${whoName(a)}?\n\n${tmp.textContent}\n\nEverything it changed goes back to how it was.`)) return;
+  b.disabled = true;
+  const { data, error } = await sb.rpc('undo_admin_action', { p_id: a.id });
+  b.disabled = false;
+  if (error || !data) { alert((error && error.message) || 'Could not undo — try again.'); return; }
+  if (!data.ok) { alert(data.error || 'Could not undo.'); return; }
+  loadAllAdmin();
 }
 
 // ---------------------------------------------------------------- danger zone
 async function resetTournament() {
   const msg = $('resetMsg');
   msg.className = 'msg';
+  if (!isOwner) { flash(msg, false, 'Only the owner can reset the tournament.'); return; }
   const typed = prompt('This wipes EVERYTHING: every team, every match, every score — and puts the tournament back to "registration". This cannot be undone.\n\nType RESET to confirm.');
   if (typed !== 'RESET') return;
   const btn = $('resetTournamentBtn');
@@ -906,6 +1162,9 @@ async function resetTournament() {
   const { error } = await sb.rpc('reset_tournament');
   btn.disabled = false; btn.textContent = 'Reset tournament';
   if (error) { flash(msg, false, error.message || 'Reset failed.'); return; }
-  flash(msg, true, 'Tournament reset. Registration is open again with no teams.');
+  // a fresh tournament starts with a fresh activity log
+  const { error: clearErr } = await sb.rpc('clear_admin_activity');
+  actionRows = [];
+  flash(msg, true, 'Tournament reset. Registration is open again with no teams.' + (clearErr ? ' (The activity log could not be cleared — run SQL file 05.)' : ''));
   loadAllAdmin();
 }

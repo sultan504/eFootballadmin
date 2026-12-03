@@ -1,7 +1,7 @@
 (function () {
   const KEY = 'ef_theme';
-  const LIGHT_COLOR = '#e6e9ef';
-  const DARK_COLOR = '#171b23';
+  const LIGHT_COLOR = '#cddbff';
+  const DARK_COLOR = '#090d22';
 
   function applyMetaColor(theme) {
     const meta = document.querySelector('meta[name="theme-color"]');
