@@ -88,12 +88,6 @@ document.addEventListener('DOMContentLoaded', () => {
     renderMatchesAdmin(true);
   });
 
-  if (PUBLIC_SITE_URL) {
-    const a = $('viewSiteLink');
-    a.href = PUBLIC_SITE_URL;
-    a.hidden = false;
-  }
-
   sb.auth.onAuthStateChange((_event, session) => { handleSession(session); });
   sb.auth.getSession().then(({ data: { session } }) => handleSession(session));
 });

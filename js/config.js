@@ -4,9 +4,9 @@
 const SUPABASE_URL = "https://psbslduycrftfdkajqut.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBzYnNsZHV5Y3JmdGZka2FqcXV0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3ODAwMjgsImV4cCI6MjEwMzM1NjAyOH0.ytmnZw0ELYNGzpzxATqxjs3euMJ_delht2A4eoi4CKQ";
 
-// Address of your PUBLIC tournament site (used by the "View site" link).
+// Address of your PUBLIC tournament site (printed on share-card pictures).
 // Example: "https://your-name.github.io/Efootball/". Leave empty to hide the link.
-const PUBLIC_SITE_URL = "https://efootball.name.ng";
+const PUBLIC_SITE_URL = "";
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
