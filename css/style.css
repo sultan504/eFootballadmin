@@ -357,3 +357,16 @@ tr:not(:last-child) td{ border-bottom:1px dashed var(--rule); }
 @media (prefers-reduced-motion:reduce){
   *{ animation:none !important; transition:none !important; scroll-behavior:auto !important; }
 }
+
+/* 12-hour date/time picker */
+.dt12{ display:inline-flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.dt12 input[type="date"]{ width:auto; padding:10px 14px; font-size:.86rem; }
+.dt12-time{ display:inline-flex; align-items:center; gap:4px; }
+.dt12-time b{ color:var(--mut); }
+.dt12 select{ width:auto; padding:10px 12px; font-size:.88rem; border-radius:16px; }
+
+/* share card */
+.share-preview{ display:block; width:100%; max-height:60vh; object-fit:contain; border-radius:22px; box-shadow:var(--out); background:#fff; }
+.btn svg{ flex:none; }
+
+a.btn{ text-decoration:none; }
