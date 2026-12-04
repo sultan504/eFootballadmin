@@ -1,7 +1,7 @@
 // Service worker — caches the admin app shell so the panel opens fast.
 // Supabase (live data + login) is never cached. Network-first: a new deploy
 // shows up immediately; the cache is only used when offline.
-const CACHE_NAME = 'efootball-admin-v11';
+const CACHE_NAME = 'efootball-admin-v14';
 const SHELL_FILES = [
   './', 'index.html', 'css/style.css',
   'js/admin.js', 'js/config.js', 'js/theme.js', 'js/theme-init.js',

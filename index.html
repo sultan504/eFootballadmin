@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#cddbff">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; base-uri 'self'; form-action 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; base-uri 'self'; form-action 'self'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <script src="js/theme-init.js"></script>
 <link rel="manifest" href="manifest-admin.json">
@@ -188,6 +188,16 @@
         <div id="settingsMsg" class="msg"></div>
       </form>
 
+      <h3 style="margin-top:30px;">Send an announcement</h3>
+      <form class="glass glass-pad" id="announceForm" style="margin-bottom:24px;">
+        <p class="hint" style="margin-top:0;">Appears in every player's notification bell, and as a phone alert for players who turned alerts on.</p>
+        <div class="field"><label for="annTitle">Title</label><input type="text" id="annTitle" maxlength="80" placeholder="e.g. Matchday 2 is now open" required></div>
+        <div class="field"><label for="annBody">Message (optional)</label><input type="text" id="annBody" maxlength="400" placeholder="e.g. Agree a time with your opponent and play by Sunday."></div>
+        <div class="field"><label for="annGroup">Send to</label><select id="annGroup"><option value="">Everyone</option></select></div>
+        <button type="submit" class="btn btn-primary btn-block" id="annBtn">Send announcement</button>
+        <div class="msg" id="annMsg"></div>
+      </form>
+
       <div class="glass glass-pad danger-zone" id="dangerZone" style="max-width:420px; margin-top:24px;">
         <h3 style="margin:0 0 6px; color:var(--bad);">Danger zone</h3>
         <p class="hint" style="margin-bottom:16px;">Wipes every team and match and reopens registration from zero. Cannot be undone.</p>
@@ -265,6 +275,18 @@
     <div class="pill-row">
       <button type="button" class="btn btn-sm" id="codeModalCopy">Copy code</button>
       <button type="button" class="btn btn-primary btn-sm" data-close-modal>Done</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="shareModal">
+  <div class="glass modal">
+    <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+    <h3 style="margin-right:40px;">Share card</h3>
+    <img id="sharePreviewImg" class="share-preview" alt="Share card preview">
+    <div class="pill-row" style="margin-top:16px;">
+      <button type="button" class="btn btn-primary" id="shareNowBtn">Share</button>
+      <a class="btn" id="shareDownloadBtn" download="efootball-card.png">Download image</a>
     </div>
   </div>
 </div>
