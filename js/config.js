@@ -6,7 +6,7 @@ const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
 // Address of your PUBLIC tournament site (used by the "View site" link).
 // Example: "https://your-name.github.io/Efootball/". Leave empty to hide the link.
-const PUBLIC_SITE_URL = "";
+const PUBLIC_SITE_URL = "https://efootball.name.ng";
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 

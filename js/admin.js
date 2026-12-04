@@ -74,6 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('resultModalBody').addEventListener('input', onResultInput);
   $('activityList').addEventListener('click', onActivityClick);
   $('healthBtn').addEventListener('click', runHealthCheck);
+  $('announceForm').addEventListener('submit', sendAnnouncement);
   $('activityChips').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act-admin]');
     if (!b) return;
@@ -213,7 +214,32 @@ async function loadAllAdmin() {
   renderEverything();
 }
 
+function fillAnnounceGroups() {
+  const sel = $('annGroup');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">Everyone</option>' + adminGroups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)} only</option>`).join('');
+  sel.value = cur;
+}
+
+async function sendAnnouncement(e) {
+  e.preventDefault();
+  const msg = $('annMsg'), btn = $('annBtn');
+  msg.className = 'msg';
+  const title = $('annTitle').value.trim();
+  if (!title) { flash(msg, false, 'Add a title.'); return; }
+  const audience = $('annGroup').value;
+  if (!confirm(`Send "${title}" to ${audience ? $('annGroup').selectedOptions[0].textContent : 'every team'}?`)) return;
+  btn.disabled = true;
+  const { data, error } = await sb.rpc('send_announcement', { p_title: title, p_body: $('annBody').value.trim(), p_group_id: audience || null });
+  btn.disabled = false;
+  if (error || !data || !data.ok) { flash(msg, false, (error && error.message) || (data && data.error) || 'Could not send. Run SQL file 08 first.'); return; }
+  flash(msg, true, `Sent to ${data.sent} team${data.sent === 1 ? '' : 's'}.`);
+  $('announceForm').reset();
+  loadActions().then(renderActivity);
+}
+
 function renderEverything() {
+  fillAnnounceGroups();
   updateApprovalsBadge();
   renderTeamsAdmin();
   renderGroupsAdmin();
@@ -325,14 +351,40 @@ const roundLabel = (m) => (isGroupMatch(m) ? 'Group stage' : (m.round_name || 'R
 
 function fmtDateTime(iso) {
   if (!iso) return '';
-  return new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleString('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
-function toLocalInput(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+// 12-hour date + time picker (a plain datetime-local box follows the phone's own 24-hour setting)
+function dt12Html(id, iso) {
+  const d = iso ? new Date(iso) : null;
+  const p2 = (n) => String(n).padStart(2, '0');
+  const date = d ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}` : '';
+  let h = d ? d.getHours() % 12 : 0; if (d && h === 0) h = 12;
+  const min = d ? d.getMinutes() : 0;
+  const ap = d ? (d.getHours() >= 12 ? 'PM' : 'AM') : 'PM';
+  const hours = Array.from({ length: 12 }, (_, i) => i + 1);
+  const mins = [...new Set([...Array.from({ length: 12 }, (_, i) => i * 5), min])].sort((a, b) => a - b);
+  const opt = (v, cur, label) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${label}</option>`;
+  return `<span class="dt12" data-sched-input="${id}">
+    <input type="date" data-dt="date" value="${date}" aria-label="Match date">
+    <span class="dt12-time">
+      <select data-dt="h" aria-label="Hour">${d ? '' : '<option value="" selected>--</option>'}${hours.map((x) => opt(x, h, x)).join('')}</select>
+      <b>:</b>
+      <select data-dt="m" aria-label="Minute">${mins.map((x) => opt(x, min, p2(x))).join('')}</select>
+      <select data-dt="ap" aria-label="AM or PM">${opt('AM', ap, 'AM')}${opt('PM', ap, 'PM')}</select>
+    </span>
+  </span>`;
+}
+// returns a Date, or null when the date or hour has not been chosen
+function readDt12(id) {
+  const box = document.querySelector(`[data-sched-input="${id}"]`);
+  if (!box) return null;
+  const q = (k) => box.querySelector(`[data-dt="${k}"]`).value;
+  if (!q('date') || !q('h')) return null;
+  let h = parseInt(q('h'), 10) % 12;
+  if (q('ap') === 'PM') h += 12;
+  const [y, mo, da] = q('date').split('-').map(Number);
+  return new Date(y, mo - 1, da, h, parseInt(q('m'), 10), 0, 0);
 }
 
 function copyText(text, btn) {
@@ -501,7 +553,7 @@ function renderGroupsStandingsAdmin() {
     const rows = adminStandings.filter((r) => r.group_id === g.id).sort((a, b) => a.position - b.position);
     if (!rows.length) return `<div class="glass group-card"><h3>${escapeHtml(g.name)}</h3><div class="group-hint">No teams assigned.</div></div>`;
     return `<div class="glass group-card">
-      <h3>${escapeHtml(g.name)}</h3>
+      <h3>${escapeHtml(g.name)}<button type="button" class="btn btn-sm" data-share-group="${g.id}">${SHARE_ICON}<span>Share</span></button></h3>
       <div class="table-wrap" style="box-shadow:none; padding:0;">
         <table class="standings-table">
           <thead><tr><th>#</th><th>Team</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr></thead>
@@ -910,7 +962,7 @@ function fixtureItemHtml(m) {
     <div class="pill-row">
       ${m.is_bye && !done ? `<button type="button" class="btn btn-sm btn-primary" data-confirm-bye="${m.id}">Confirm bye</button>` : ''}
       ${ready && !done ? `
-        <input type="datetime-local" data-sched-input="${m.id}" value="${toLocalInput(m.scheduled_time)}" style="width:auto;" aria-label="Kick-off time">
+        ${dt12Html(m.id, m.scheduled_time)}
         <button type="button" class="btn btn-sm" data-schedule="${m.id}">${m.scheduled_time ? 'Change time' : 'Set time'}</button>
         <button type="button" class="btn btn-sm" data-enter="${m.id}">Enter result</button>` : ''}
       ${ready && done ? `<button type="button" class="btn btn-sm" data-edit="${m.id}">Edit result</button>` : ''}
@@ -941,7 +993,7 @@ function wireFixtureButtons(wrap) {
 function renderMatchesAdmin() {
   const wrap = $('matchesAdminList');
   const tabsEl = $('matchdayTabs');
-  if (wrap.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  if (wrap.contains(document.activeElement) && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
   if (!adminMatches.length) {
     tabsEl.innerHTML = '';
     wrap.innerHTML = '<div class="empty-state">No fixtures yet — build Round 1 or start the group stage first.</div>';
@@ -981,6 +1033,7 @@ function renderMatchesAdmin() {
         <span class="badge badge-live">${scheduled} scheduled</span>
         <span class="badge badge-approved">${tab.played} played</span>
         ${tab.needTime ? `<span class="badge badge-disputed">${tab.needTime} need a time</span>` : ''}
+        <button type="button" class="btn btn-sm btn-primary" data-share-md="${tab.key}">${SHARE_ICON}<span>Share</span></button>
       </div>
     </div>
     ${tabBlockHtml(tab, tab.matches)}`;
@@ -988,10 +1041,10 @@ function renderMatchesAdmin() {
 }
 
 async function setSchedule(id) {
-  const input = document.querySelector(`[data-sched-input="${id}"]`);
-  if (!input || !input.value) { alert('Pick a date and time first.'); return; }
+  const when = readDt12(id);
+  if (!when || isNaN(when)) { alert('Pick a date and a time first.'); return; }
   const m = adminMatches.find((x) => x.id === id);
-  const patch = { scheduled_time: new Date(input.value).toISOString() };
+  const patch = { scheduled_time: when.toISOString() };
   // only a fixture that was waiting for a time becomes "scheduled" —
   // changing the time of one already in progress must not reset its status
   if (m && m.status === 'awaiting_schedule') patch.status = 'scheduled';
@@ -1064,6 +1117,7 @@ function describeAction(a) {
       if (ch.submission_open_minutes) bits.push(`score-entry window → ${escapeHtml(ch.submission_open_minutes.to)} min`);
       return `Changed settings: ${bits.join(', ') || 'updated'}`;
     }
+    case 'announcement':         return `Sent announcement ${L}`;
     case 'new_code':             return `Issued a new code for ${L}`;
     case 'start_group_stage':    return 'Started the group stage';
     case 'finalize_group_stage': return 'Finalized the group stage';
@@ -1168,3 +1222,286 @@ async function resetTournament() {
   flash(msg, true, 'Tournament reset. Registration is open again with no teams.' + (clearErr ? ' (The activity log could not be cleared — run SQL file 05.)' : ''));
   loadAllAdmin();
 }
+
+// ================================================================ SHARE CARD (admin only)
+// One tap → a clean picture of a group table or a matchday's results → the phone's
+// share sheet (WhatsApp etc.). Lives ONLY in the admin panel; players cannot see it.
+const SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:16px;height:16px;"><path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg>';
+const safeLogo = (k) => (/^logo-\d{2}$/.test(k || '') ? k : 'logo-01');
+const logoSrc = (key) => `logos/${safeLogo(key)}.svg`;
+const fmtClock = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+const fmtShortDate = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+// the image footer shows the PUBLIC site address (never the admin address)
+function publicHost() {
+  if (!PUBLIC_SITE_URL) return '';
+  try { return new URL(PUBLIC_SITE_URL).host; } catch (e) { return PUBLIC_SITE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''); }
+}
+
+const imgCache = new Map();
+function loadImg(src) {
+  if (!imgCache.has(src)) {
+    imgCache.set(src, new Promise((res) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => res(null);
+      im.src = src;
+    }));
+  }
+  return imgCache.get(src);
+}
+
+// ----- canvas drawing
+function rr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function fitText(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+  return t + '…';
+}
+function drawLogo(ctx, img, x, y, size) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(31,59,209,.22)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 6;
+  ctx.fillStyle = '#fff'; rr(ctx, x, y, size, size, size * 0.26); ctx.fill();
+  ctx.restore();
+  if (!img) return;
+  const pad = size * 0.12, box = size - pad * 2;
+  const iw = img.naturalWidth || box, ih = img.naturalHeight || box;
+  const k = Math.min(box / iw, box / ih);
+  ctx.drawImage(img, x + (size - iw * k) / 2, y + (size - ih * k) / 2, iw * k, ih * k);
+}
+
+async function drawCard(spec) {
+  const W = 1080, M = 44, CARD_W = W - M * 2;
+  const rowH = spec.kind === 'table' ? 104 : 128;
+  const blockH = 74;
+  let contentH = 0;
+  if (spec.kind === 'table') contentH = 70 + spec.rows.length * rowH;
+  else contentH = spec.blocks.reduce((h, b) => h + (b.label ? blockH : 0) + b.matches.length * rowH, 0);
+  const headH = 310, footH = 130;
+  const H = M + headH + contentH + footH + M;
+
+  const imgs = {};
+  const keys = new Set();
+  (spec.kind === 'table' ? spec.rows : spec.blocks.flatMap((b) => b.matches.flatMap((m) => [m.l1, m.l2]))).forEach((r) => keys.add(typeof r === 'string' ? r : r.logo));
+  await Promise.all([...keys].map(async (k) => { imgs[k] = await loadImg(logoSrc(k)); }));
+  const appIcon = await loadImg('icons/icon-192.png');
+  if (document.fonts) {
+    try { await Promise.all([document.fonts.load('800 40px "Bricolage Grotesque"'), document.fonts.load('700 30px "Instrument Sans"')]); } catch (e) { /* ignore */ }
+  }
+  const FD = '"Bricolage Grotesque","Trebuchet MS",sans-serif', FB = '"Instrument Sans",system-ui,sans-serif';
+
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  // background + clay balls
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#eaf1ff'); bg.addColorStop(1, '#cddbff');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const ball = (cx, cy, r, c1, c2) => {
+    const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
+    g.addColorStop(0, c1); g.addColorStop(1, c2);
+    ctx.globalAlpha = 0.55; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+  };
+  ball(W - 40, 80, 230, '#ffd2c7', '#ff6b4a');
+  ball(60, H - 40, 200, '#fff3bf', '#f4c542');
+
+  // clay card
+  ctx.save();
+  ctx.shadowColor = 'rgba(31,59,209,.25)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 22;
+  ctx.fillStyle = '#f4f8ff'; rr(ctx, M, M, CARD_W, H - M * 2, 56); ctx.fill();
+  ctx.restore();
+
+  const X0 = M + 48, X1 = W - M - 48;
+
+  // header
+  if (appIcon) { ctx.save(); rr(ctx, X0, M + 44, 84, 84, 22); ctx.clip(); ctx.drawImage(appIcon, X0, M + 44, 84, 84); ctx.restore(); }
+  ctx.fillStyle = '#5b6288'; ctx.font = `700 30px ${FB}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(fitText(ctx, spec.tournament, CARD_W - 200), X0 + 108, M + 86);
+  ctx.fillStyle = '#0e1330'; ctx.font = `800 74px ${FD}`; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(fitText(ctx, spec.title, CARD_W - 96), X0, M + 214);
+  ctx.fillStyle = '#ff6b4a'; ctx.font = `700 34px ${FB}`;
+  ctx.fillText(spec.subtitle, X0, M + 214 + 52);
+
+  let y = M + headH;
+
+  if (spec.kind === 'table') {
+    const col = { pos: X0 + 28, logo: X0 + 76, name: X0 + 76 + 70 };
+    const nums = [['P', 'p'], ['W', 'w'], ['D', 'd'], ['L', 'l'], ['GD', 'gd'], ['Pts', 'pts']];
+    const numX = (i) => X1 - 30 - (nums.length - 1 - i) * 82;
+    ctx.fillStyle = '#8b92b8'; ctx.font = `700 26px ${FB}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    nums.forEach(([h], i) => ctx.fillText(h, numX(i), y + 24));
+    ctx.textAlign = 'left'; ctx.fillText('Team', col.name, y + 24);
+    y += 56;
+    spec.rows.forEach((r, i) => {
+      const cy = y + i * rowH + rowH / 2;
+      if (i > 0) { ctx.strokeStyle = 'rgba(91,98,136,.25)'; ctx.setLineDash([10, 10]); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X0, y + i * rowH); ctx.lineTo(X1, y + i * rowH); ctx.stroke(); ctx.setLineDash([]); }
+      // position badge
+      const g = ctx.createLinearGradient(0, cy - 24, 0, cy + 24);
+      if (r.qualified) { g.addColorStop(0, '#3fe0a6'); g.addColorStop(1, '#1fb07f'); } else { g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#e3ebff'); }
+      ctx.save(); ctx.shadowColor = 'rgba(31,59,209,.22)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5;
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(col.pos, cy, 25, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      ctx.fillStyle = r.qualified ? '#fff' : '#5b6288'; ctx.font = `800 28px ${FD}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(r.pos), col.pos, cy + 1);
+      drawLogo(ctx, imgs[r.logo], col.logo, cy - 31, 62);
+      ctx.textAlign = 'left'; ctx.fillStyle = r.qualified ? '#1fb07f' : '#0e1330'; ctx.font = `800 32px ${FD}`;
+      ctx.fillText(fitText(ctx, r.name, numX(0) - 40 - col.name), col.name, cy + 1);
+      ctx.textAlign = 'center';
+      nums.forEach(([, k], j) => {
+        ctx.fillStyle = k === 'pts' ? '#0e1330' : '#5b6288';
+        ctx.font = k === 'pts' ? `800 34px ${FD}` : `600 30px ${FB}`;
+        const v = k === 'gd' && r.gd > 0 ? '+' + r.gd : String(r[k]);
+        ctx.fillText(v, numX(j), cy + 1);
+      });
+    });
+    y += spec.rows.length * rowH + 14;
+    if (spec.qualifiers) {
+      ctx.fillStyle = '#1fb07f'; ctx.beginPath(); ctx.arc(X0 + 10, y + 12, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#5b6288'; ctx.font = `600 26px ${FB}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('Qualifies for the knockouts', X0 + 32, y + 13);
+    }
+  } else {
+    spec.blocks.forEach((b) => {
+      if (b.label) {
+        ctx.save(); ctx.shadowColor = 'rgba(31,59,209,.2)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5;
+        ctx.font = `800 28px ${FD}`; const tw = ctx.measureText(b.label).width + 44;
+        ctx.fillStyle = '#fff'; rr(ctx, X0, y + 10, tw, 52, 26); ctx.fill(); ctx.restore();
+        ctx.fillStyle = '#0e1330'; ctx.font = `800 28px ${FD}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(b.label, X0 + 22, y + 37);
+        y += blockH;
+      }
+      b.matches.forEach((m, i) => {
+        const cy = y + rowH / 2;
+        if (i > 0) { ctx.strokeStyle = 'rgba(91,98,136,.25)'; ctx.setLineDash([10, 10]); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X0, y); ctx.lineTo(X1, y); ctx.stroke(); ctx.setLineDash([]); }
+        const mid = W / 2, L = 66;
+        drawLogo(ctx, imgs[m.l1], mid - 118 - L, cy - L / 2, L);
+        drawLogo(ctx, imgs[m.l2], mid + 118, cy - L / 2, L);
+        ctx.font = `800 31px ${FD}`; ctx.textBaseline = 'middle';
+        const nameW = (mid - 118 - L - 18) - X0;
+        ctx.textAlign = 'right'; ctx.fillStyle = m.w === 1 ? '#1fb07f' : '#0e1330';
+        ctx.fillText(fitText(ctx, m.n1, nameW), mid - 118 - L - 18, cy + 1);
+        ctx.textAlign = 'left'; ctx.fillStyle = m.w === 2 ? '#1fb07f' : '#0e1330';
+        ctx.fillText(fitText(ctx, m.n2, X1 - (mid + 118 + L + 18)), mid + 118 + L + 18, cy + 1);
+        ctx.textAlign = 'center';
+        if (m.score) {
+          ctx.fillStyle = '#0e1330'; ctx.font = `800 58px ${FD}`;
+          ctx.fillText(m.score, mid, cy - 4);
+          if (m.pens) { ctx.fillStyle = '#5b6288'; ctx.font = `600 22px ${FB}`; ctx.fillText(m.pens, mid, cy + 34); }
+        } else {
+          ctx.fillStyle = '#ff6b4a'; ctx.font = `800 34px ${FD}`;
+          ctx.fillText(m.time || 'vs', mid, cy - 2);
+          if (m.time) { ctx.fillStyle = '#8b92b8'; ctx.font = `600 22px ${FB}`; ctx.fillText(m.day || '', mid, cy + 32); }
+        }
+        y += rowH;
+      });
+    });
+  }
+
+  // footer
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#5b6288'; ctx.font = `700 28px ${FB}`;
+  ctx.fillText(publicHost() || spec.tournament, W / 2, H - M - 70);
+  ctx.fillStyle = '#8b92b8'; ctx.font = `600 22px ${FB}`;
+  ctx.fillText(spec.footer || '', W / 2, H - M - 34);
+  return cv;
+}
+
+// ----- build the data for a card
+function tableSpec(groupId) {
+  const g = adminGroups.find((x) => x.id === groupId);
+  const q = (settings && settings.qualifiers_per_group) || 2;
+  const rows = adminStandings.filter((r) => r.group_id === groupId).sort((a, b) => a.position - b.position)
+    .map((r) => ({ pos: r.position, name: r.team_name, logo: r.logo, p: r.played, w: r.won, d: r.drawn, l: r.lost, gd: r.goal_diff, pts: r.points, qualified: r.position <= q }));
+  return {
+    kind: 'table', tournament: (settings && settings.tournament_name) || 'eFootball Tournament',
+    title: g ? g.name : 'Table', subtitle: 'Standings', rows, qualifiers: q,
+    footer: 'Updated ' + fmtDateTime(new Date().toISOString())
+  };
+}
+
+function resultsSpec(key) {
+  const tab = fixtureTabs().find((t) => t.key === key);
+  if (!tab) return null;
+  const toRow = (m) => {
+    const done = m.status === 'approved';
+    const t1 = m.team1 || {}, t2 = m.team2 || {};
+    return {
+      n1: t1.team_name || 'TBD', n2: t2.team_name || 'TBD', l1: t1.logo, l2: t2.logo,
+      score: done ? `${m.team1_score} – ${m.team2_score}` : null,
+      pens: done && m.team1_penalties != null ? `pens ${m.team1_penalties}–${m.team2_penalties}` : null,
+      w: done ? (m.winner_id === m.team1_id ? 1 : (m.winner_id === m.team2_id ? 2 : 0)) : 0,
+      time: !done && m.scheduled_time ? fmtClock(m.scheduled_time) : null,
+      day: !done && m.scheduled_time ? fmtShortDate(m.scheduled_time) : null
+    };
+  };
+  const real = tab.matches.filter((m) => !m.is_bye && m.team1_id && m.team2_id).sort((a, b) => a.match_index - b.match_index);
+  if (!real.length) return null;
+  let blocks;
+  if (tab.isGroup) {
+    const by = {};
+    real.forEach((m) => { const g = matchGroupId(m) || 'none'; (by[g] = by[g] || []).push(m); });
+    blocks = Object.keys(by)
+      .sort((a, b) => groupNameById(a).localeCompare(groupNameById(b), undefined, { numeric: true }))
+      .map((g) => ({ label: g === 'none' ? '' : groupNameById(g), matches: by[g].map(toRow) }));
+  } else {
+    blocks = [{ label: '', matches: real.map(toRow) }];
+  }
+  return {
+    kind: 'results', tournament: (settings && settings.tournament_name) || 'eFootball Tournament',
+    title: tab.label, subtitle: real.every((m) => m.status === 'approved') ? 'Results' : 'Results & fixtures', blocks,
+    footer: 'Updated ' + fmtDateTime(new Date().toISOString())
+  };
+}
+
+// ----- share it
+let lastShare = null;
+async function shareCard(spec, btn) {
+  if (!spec) return;
+  const original = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span>Preparing…</span>'; }
+  try {
+    const cv = await drawCard(spec);
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('image failed');
+    const safe = (spec.title + '-' + spec.subtitle).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const file = new File([blob], safe + '.png', { type: 'image/png' });
+    lastShare = { blob, file, spec };
+    const text = `${spec.title} · ${spec.subtitle} — ${spec.tournament}` + (PUBLIC_SITE_URL ? `\n${PUBLIC_SITE_URL}` : '');
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: spec.title, text }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; /* otherwise show the preview */ }
+    }
+    openSharePreview();
+  } catch (e) {
+    alert('Could not make the picture. Please try again.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = original; }
+  }
+}
+
+function openSharePreview() {
+  if (!lastShare) return;
+  const url = URL.createObjectURL(lastShare.blob);
+  $('sharePreviewImg').src = url;
+  const dl = $('shareDownloadBtn');
+  dl.href = url; dl.download = lastShare.file.name;
+  $('shareNowBtn').hidden = !(navigator.canShare && navigator.canShare({ files: [lastShare.file] }));
+  $('shareModal').classList.add('show');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('shareNowBtn').addEventListener('click', async () => {
+    if (!lastShare) return;
+    try { await navigator.share({ files: [lastShare.file], title: lastShare.spec.title }); } catch (e) { /* cancelled */ }
+  });
+  document.addEventListener('click', (e) => {
+    const g = e.target.closest('[data-share-group]');
+    if (g) { shareCard(tableSpec(g.dataset.shareGroup), g); return; }
+    const r = e.target.closest('[data-share-md]');
+    if (r) shareCard(resultsSpec(r.dataset.shareMd), r);
+  });
+});
